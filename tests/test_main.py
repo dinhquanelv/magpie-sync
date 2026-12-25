@@ -4,9 +4,48 @@ import logging
 from pathlib import Path
 
 import pytest
+from openai import OpenAIError
 
 import main
 from src.scraper import Article, ScrapeError, ScrapeResult
+from src.state import Delta, RemoteFile, hash_content
+from src.vector_store import Document, SyncResult
+
+
+class FakeStore:
+    """Stands in for the vector store: every upload completes unless told to fail."""
+
+    def __init__(self) -> None:
+        self.files: list[RemoteFile] = []
+        self.failing: set[int] = set()
+        self.uploaded: list[int] = []
+
+    def sync(
+        self, client: object, store_id: str, documents: dict[int, Document], delta: Delta
+    ) -> SyncResult:
+        self.uploaded = delta.added + delta.updated
+        return SyncResult(
+            completed=[i for i in self.uploaded if i not in self.failing],
+            failed=[i for i in self.uploaded if i in self.failing],
+        )
+
+    def add_file(self, article_id: int, content_hash: str | None = None) -> None:
+        if content_hash is None:
+            markdown = main.convert_article(make_article(article_id))
+            content_hash = hash_content(markdown)
+        self.files.append(
+            RemoteFile(f"file-{article_id}", article_id, content_hash, "completed")
+        )
+
+
+@pytest.fixture(autouse=True)
+def store(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
+    fake = FakeStore()
+    monkeypatch.setenv("API_KEY", "test-key")
+    monkeypatch.setattr(main, "find_or_create_store", lambda client, name: "store-1")
+    monkeypatch.setattr(main, "list_files", lambda client, store_id: fake.files)
+    monkeypatch.setattr(main, "sync", fake.sync)
+    return fake
 
 
 @pytest.fixture(autouse=True)
@@ -80,3 +119,71 @@ def test_exits_1_when_the_scrape_fails(
 
     assert main.main() == 1
     assert not articles_dir.exists()
+
+
+def test_missing_api_key_exits_1_before_scraping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail() -> ScrapeResult:
+        raise AssertionError("must not scrape")
+
+    monkeypatch.delenv("API_KEY")
+    monkeypatch.setattr(main, "fetch_articles", fail)
+
+    assert main.main() == 1
+
+
+def test_summary_counts_and_exit_0_when_some_uploads_fail(
+    store: FakeStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    mock_scrape(monkeypatch, 1, 2, 3, 4, 5, failed=1)
+    fail_conversion(monkeypatch, 5)
+    store.add_file(1)
+    store.add_file(2, "old")
+    store.failing = {4}
+
+    assert main.main() == 0
+    assert store.uploaded == [3, 4, 2]
+    # Failed: one not parsed, one not converted, one not uploaded
+    assert (
+        "added=1 updated=1 skipped=1 failed=3 files_embedded=2 "
+        "chunks_embedded_estimate=2" in caplog.messages[-1]
+    )
+
+
+def test_exits_0_when_everything_is_skipped(
+    store: FakeStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    mock_scrape(monkeypatch, 1, 2)
+    store.add_file(1)
+    store.add_file(2)
+
+    assert main.main() == 0
+    assert store.uploaded == []
+    assert "added=0 updated=0 skipped=2 failed=0" in caplog.messages[-1]
+
+
+def test_exits_1_when_every_upload_fails(
+    store: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mock_scrape(monkeypatch, 1, 2, 3)
+    store.add_file(1)
+    store.failing = {2, 3}
+
+    assert main.main() == 1
+
+
+def test_store_error_exits_1_without_uploading(
+    store: FakeStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def fail(client: object, store_id: str) -> list[RemoteFile]:
+        raise OpenAIError("Incorrect API key provided: test-key")
+
+    mock_scrape(monkeypatch, 1)
+    monkeypatch.setattr(main, "list_files", fail)
+
+    assert main.main() == 1
+    assert store.uploaded == []
+    assert "test-key" not in caplog.text
