@@ -27,7 +27,9 @@ ARTICLES_DIR = Path("data/articles")
 
 def main() -> int:
     logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stdout,
     )
     logging.getLogger("httpx2").setLevel(logging.WARNING)  # One line per request
     try:
