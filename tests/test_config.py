@@ -2,7 +2,7 @@
 
 import pytest
 
-from src.config import ConfigError, load_settings
+from src.config import ConfigError, load_settings, read_log_bucket
 
 
 @pytest.fixture(autouse=True)
@@ -45,6 +45,17 @@ def test_custom_vector_store_name(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VECTOR_STORE_NAME", "magpie-test")
 
     assert load_settings().vector_store_name == "magpie-test"
+
+
+@pytest.mark.parametrize(("value", "bucket"), [(None, ""), (" ", ""), ("b", "b")])
+def test_log_bucket_is_read_without_an_api_key(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, bucket: str
+) -> None:
+    monkeypatch.delenv("LOG_BUCKET", raising=False)
+    if value is not None:
+        monkeypatch.setenv("LOG_BUCKET", value)
+
+    assert read_log_bucket() == bucket
 
 
 def test_api_key_is_not_shown_when_settings_are_logged(

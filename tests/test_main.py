@@ -2,11 +2,13 @@
 
 import logging
 from pathlib import Path
+from typing import Any
 
 import pytest
 from openai import OpenAIError
 
 import main
+from src import run_log
 from src.scraper import Article, ScrapeError, ScrapeResult
 from src.state import Delta, RemoteFile, hash_content
 from src.vector_store import Document, SyncResult
@@ -42,6 +44,7 @@ class FakeStore:
 def store(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
     fake = FakeStore()
     monkeypatch.setenv("API_KEY", "test-key")
+    monkeypatch.delenv("LOG_BUCKET", raising=False)
     monkeypatch.setattr(main, "find_or_create_store", lambda client, name: "store-1")
     monkeypatch.setattr(main, "list_files", lambda client, store_id: fake.files)
     monkeypatch.setattr(main, "sync", fake.sync)
@@ -187,3 +190,82 @@ def test_store_error_exits_1_without_uploading(
     assert main.main() == 1
     assert store.uploaded == []
     assert "test-key" not in caplog.text
+
+
+class FakeS3:
+    def __init__(self) -> None:
+        self.logs: dict[str, str] = {}
+        self.failing = False
+
+    def put_object(self, **kwargs: Any) -> None:
+        if self.failing:
+            raise OSError("S3 is down")
+        self.logs[kwargs["Key"]] = kwargs["Body"].decode("utf-8")
+
+
+@pytest.fixture
+def s3(monkeypatch: pytest.MonkeyPatch) -> FakeS3:
+    fake = FakeS3()
+    monkeypatch.setenv("LOG_BUCKET", "bucket")
+    monkeypatch.setattr(run_log.boto3, "client", lambda *args, **kwargs: fake)
+    return fake
+
+
+def test_log_of_a_successful_run_is_uploaded(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mock_scrape(monkeypatch, 1)
+
+    assert main.main() == 0
+    assert len(s3.logs) == 2
+    assert "Run finished: added=1" in s3.logs["logs/latest.log"]
+
+
+def test_log_of_a_run_without_an_api_key_is_uploaded(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("API_KEY")
+
+    assert main.main() == 1
+    assert "API_KEY environment variable is required" in s3.logs["logs/latest.log"]
+
+
+def test_log_of_a_failed_scrape_is_uploaded(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail() -> ScrapeResult:
+        raise ScrapeError("page 2 failed")
+
+    monkeypatch.setattr(main, "fetch_articles", fail)
+
+    assert main.main() == 1
+    assert "page 2 failed" in s3.logs["logs/latest.log"]
+
+
+def test_unexpected_error_exits_1_and_its_log_is_uploaded(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail() -> ScrapeResult:
+        raise RuntimeError("bug near test-key")
+
+    monkeypatch.setattr(main, "fetch_articles", fail)
+
+    assert main.main() == 1
+    log = s3.logs["logs/latest.log"]
+    assert "RuntimeError: bug near [redacted]" in log
+    assert "test-key" not in log
+
+
+@pytest.mark.parametrize(("ids", "exit_code"), [((1,), 0), ((), 1)])
+def test_upload_error_does_not_change_the_exit_code(
+    s3: FakeS3,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    ids: tuple[int, ...],
+    exit_code: int,
+) -> None:
+    s3.failing = True
+    mock_scrape(monkeypatch, *ids)
+
+    assert main.main() == exit_code
+    assert "Could not upload the run log: OSError" in caplog.text

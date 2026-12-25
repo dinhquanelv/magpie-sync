@@ -16,9 +16,19 @@ class Settings:
     vector_store_name: str
 
 
+def read_api_key() -> str:
+    """Return the key, or an empty string: the log must redact it in any case."""
+    return os.environ.get("API_KEY", "").strip()
+
+
+def read_log_bucket() -> str:
+    """Return the bucket, or an empty string; a run without a key also needs it."""
+    return os.environ.get("LOG_BUCKET", "").strip()
+
+
 def load_settings() -> Settings:
     """Return the settings; raise ConfigError if API_KEY is missing or blank."""
-    api_key = os.environ.get("API_KEY", "").strip()
+    api_key = read_api_key()
     if not api_key:
         raise ConfigError("The API_KEY environment variable is required")
     name = os.environ.get("VECTOR_STORE_NAME", "").strip()

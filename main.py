@@ -3,12 +3,14 @@
 import logging
 import sys
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 
 from openai import OpenAIError
 
-from src.config import ConfigError, load_settings
+from src.config import ConfigError, load_settings, read_api_key, read_log_bucket
 from src.converter import convert_article
+from src.run_log import capture_log, upload_run_log
 from src.scraper import Article, ScrapeError, fetch_articles
 from src.state import compute_delta, hash_content
 from src.vector_store import (
@@ -26,12 +28,20 @@ ARTICLES_DIR = Path("data/articles")
 
 
 def main() -> int:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        stream=sys.stdout,
-    )
-    logging.getLogger("httpx2").setLevel(logging.WARNING)  # One line per request
+    """Run the job, upload its log even if it failed, and return the exit code."""
+    started_at = datetime.now(UTC)
+    exit_code = 1
+    with capture_log(read_api_key()) as log:
+        try:
+            exit_code = run()
+        except Exception:
+            logger.exception("Unexpected error")
+        finally:
+            upload_run_log(log.getvalue(), read_log_bucket(), started_at)
+    return exit_code
+
+
+def run() -> int:
     try:
         settings = load_settings()
     except ConfigError as error:
