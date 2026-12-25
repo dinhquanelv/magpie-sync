@@ -101,7 +101,7 @@ def remove_files(client: OpenAI, store_id: str, file_ids: Iterable[str]) -> None
             _delete_file(client, file_id)
             _detach_file(client, store_id, file_id)
         except openai.OpenAIError as error:
-            logger.error("Failed to remove file %s: %s", file_id, error)
+            logger.error("Failed to remove file %s: %s", file_id, _describe(error))
 
 
 def estimate_chunks(markdown: str) -> int:
@@ -123,7 +123,11 @@ def _upload_group(client: OpenAI, store_id: str, group: list[Document]) -> set[i
                 purpose="assistants",
             )
         except openai.OpenAIError as error:
-            logger.error("Failed to upload article id=%d: %s", document.article_id, error)
+            logger.error(
+                "Failed to upload article id=%d: %s",
+                document.article_id,
+                _describe(error),
+            )
             continue
         uploaded[file.id] = document
     if not uploaded:
@@ -134,7 +138,9 @@ def _upload_group(client: OpenAI, store_id: str, group: list[Document]) -> set[i
             store_id, files=[_batch_file(*item) for item in uploaded.items()]
         )
     except openai.OpenAIError as error:
-        logger.error("Failed to add %d files to the store: %s", len(uploaded), error)
+        logger.error(
+            "Failed to add %d files to the store: %s", len(uploaded), _describe(error)
+        )
         remove_files(client, store_id, uploaded)
         return set()
 
@@ -147,7 +153,9 @@ def _upload_group(client: OpenAI, store_id: str, group: list[Document]) -> set[i
         )
     except openai.OpenAIError as error:
         # Keep the files: they may still complete, and the next run will see them
-        logger.error("Failed to read the status of batch %s: %s", batch.id, error)
+        logger.error(
+            "Failed to read the status of batch %s: %s", batch.id, _describe(error)
+        )
         return set()
 
     completed: set[int] = set()
@@ -161,6 +169,14 @@ def _upload_group(client: OpenAI, store_id: str, group: list[Document]) -> set[i
         if file.status in DEAD_STATUSES:
             remove_files(client, store_id, [file.id])
     return completed
+
+
+def _describe(error: openai.OpenAIError) -> str:
+    """Return the type and status; the message can contain part of the key."""
+    name = type(error).__name__
+    if isinstance(error, openai.APIStatusError):
+        return f"{name} status={error.status_code}"
+    return name
 
 
 def _batch_file(file_id: str, document: Document) -> BatchFile:

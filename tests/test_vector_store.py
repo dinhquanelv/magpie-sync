@@ -26,7 +26,8 @@ class FakeApi:
         self.batch_requests: list[dict[str, Any]] = []
         self.deletions: list[str] = []
         self.statuses: dict[str, str] = {}  # Article id -> status after an upload
-        self.rejected_paths: set[str] = set()  # "METHOD /path" that returns 400
+        self.rejected_paths: set[str] = set()  # "METHOD /path" that fails
+        self.rejection = (400, "rejected")  # Status and message
         self.created = 0
 
     def add_entry(
@@ -44,7 +45,8 @@ class FakeApi:
         path = request.url.path.removeprefix("/v1")
         route = f"{request.method} {path}"
         if route in self.rejected_paths:
-            return httpx2.Response(400, json={"error": {"message": "rejected"}})
+            status, message = self.rejection
+            return httpx2.Response(status, json={"error": {"message": message}})
         if route == "GET /vector_stores":
             return self._page(self.stores, request)
         if route == "POST /vector_stores":
@@ -296,6 +298,28 @@ def test_failed_removal_keeps_the_entry_for_the_next_run(
     assert run(client, 1) == SyncResult()
     assert "old" not in api.entries
     assert "old" not in api.files
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "POST /files",
+        f"POST /vector_stores/{STORE}/file_batches",
+        f"GET /vector_stores/{STORE}/file_batches/batch-2",
+        "DELETE /files/old",
+    ],
+)
+def test_key_rejected_during_the_sync_is_not_logged(
+    api: FakeApi, client: OpenAI, caplog: pytest.LogCaptureFixture, route: str
+) -> None:
+    api.add_entry("old")
+    api.rejection = (401, "Incorrect API key provided: sk-proj-****abcd")
+    api.rejected_paths.add(route)
+
+    run(client, 1)
+
+    assert "AuthenticationError status=401" in caplog.text
+    assert "abcd" not in caplog.text
 
 
 @pytest.mark.parametrize(
