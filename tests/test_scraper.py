@@ -86,7 +86,7 @@ def make_page(*articles: dict[str, Any], next_cursor: str | None = None) -> dict
 
 
 def fetched_ids() -> list[int]:
-    return [article.id for article in fetch_articles()]
+    return [article.id for article in fetch_articles().articles]
 
 
 def test_returns_articles_from_every_page(server: FakeServer) -> None:
@@ -107,7 +107,7 @@ def test_article_fields(server: FakeServer) -> None:
     body = '<h2 class="x">Hi</h2>\n<a href="/hc/en-us">link</a> '
     server.reply(make_page(make_article(42, title="YouTube", html_url=url, body=body)))
 
-    [article] = fetch_articles()
+    [article] = fetch_articles().articles
 
     assert article.id == 42
     assert article.title == "YouTube"
@@ -174,7 +174,10 @@ def test_malformed_article_is_counted_and_the_rest_returned(
     del malformed[field]
     server.reply(make_page(make_article(1), malformed, make_article(3)))
 
-    assert fetched_ids() == [1, 3]
+    result = fetch_articles()
+
+    assert [article.id for article in result.articles] == [1, 3]
+    assert result.failed == 1
     assert "skipped=0 failed=1" in caplog.text
 
 

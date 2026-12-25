@@ -34,6 +34,12 @@ class Article:
     updated_at: str
 
 
+@dataclass(frozen=True)
+class ScrapeResult:
+    articles: list[Article]
+    failed: int  # Articles that could not be parsed
+
+
 def create_session() -> requests.Session:
     """Return a session that retries connection errors, 429 and 5xx responses."""
     retry = Retry(
@@ -48,7 +54,7 @@ def create_session() -> requests.Session:
     return session
 
 
-def fetch_articles(session: requests.Session | None = None) -> list[Article]:
+def fetch_articles(session: requests.Session | None = None) -> ScrapeResult:
     """Return every published article that has a body.
 
     Raises ScrapeError if any page cannot be fetched, so that a partial list is
@@ -74,13 +80,13 @@ def fetch_articles(session: requests.Session | None = None) -> list[Article]:
         articles[article.id] = article
 
     logger.info(
-        "Scrape finished: fetched=%d skipped=%d failed=%d duplicates=%d",
+        "Scrape finished: parsed=%d skipped=%d failed=%d duplicates=%d",
         len(articles),
         skipped,
         failed,
         duplicates,
     )
-    return list(articles.values())
+    return ScrapeResult(articles=list(articles.values()), failed=failed)
 
 
 def _iter_raw_articles(session: requests.Session) -> Iterator[Any]:
