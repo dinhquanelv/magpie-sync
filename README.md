@@ -1,10 +1,12 @@
 # magpie-sync
 
-This job copies a product help center into an OpenAI vector store, so that a support bot can answer from it and cite the articles. Once a day it reads all articles again and uploads only the changes.
+Copies a product help center into an OpenAI vector store, so that a support bot
+can answer from it and cite the articles. A daily job compares content hashes
+and uploads only new and changed articles.
 
 ## Setup
 
-You need Python 3.14 (or Docker) and an OpenAI API key.
+Needs Python 3.14 (or Docker) and an OpenAI API key.
 
 ```sh
 python3.14 -m venv .venv
@@ -12,7 +14,7 @@ python3.14 -m venv .venv
 cp .env.sample .env   # then set API_KEY in .env
 ```
 
-Only `API_KEY` is required. `.env` is ignored by git.
+Only `API_KEY` is required.
 
 ## Run locally
 
@@ -21,6 +23,7 @@ With Python:
 ```sh
 set -a; . ./.env; set +a
 .venv/bin/python main.py
+.venv/bin/python -m pytest   # tests: no key, no network
 ```
 
 With Docker:
@@ -30,41 +33,25 @@ docker build -t main.py .
 docker run -e API_KEY=... main.py
 ```
 
-The job runs once and exits 0. With a new OpenAI project, the first run uploads every article (597 s for 399 articles). Later runs upload only changes.
-
-Tests need no key and no network: `.venv/bin/python -m pytest`
-
-## How the delta works
-
-The job hashes the cleaned Markdown of each article and compares it with the hash stored in the vector store file attributes. New and changed articles are uploaded, and an old version is removed only after the new one is ready.
+The job runs once and exits 0. In a new OpenAI project, the first run uploads
+all 399 articles in about 10 minutes.
 
 ## Chunking
 
-Chunks are 2400 tokens with a 300-token overlap. The `Article URL:` line is only at the top of a file, so I want most articles to fit in one chunk. At about 4 characters per token, 307 of 399 articles (77%) fit in 2400 tokens; only 105 (26%) fit in 800. The overlap keeps context between the chunks of longer articles.
+2400 tokens with a 300-token overlap. Only the first chunk contains the
+`Article URL:` line, so most articles should fit in one chunk: about 77% do,
+against 26% at 800 tokens. The overlap keeps context between the chunks of
+longer articles. The API may label the files 800/400, but the actual chunks are
+2400/300. First full run (chunk count estimated locally):
 
-First full run (the chunk count is estimated locally):
-
-```text
-Run finished: added=399 updated=0 skipped=0 failed=0 files_embedded=399 chunks_embedded_estimate=505
-```
-
-The API and dashboard may label the files 800/400, but the actual chunks are 2400/300.
+`added=399 updated=0 skipped=0 failed=0 files_embedded=399 chunks_embedded_estimate=505`
 
 ## Daily job
 
-EventBridge Scheduler starts an ECS Fargate task every day at 02:00 UTC. The image is in ECR, the key in SSM Parameter Store, and the logs in CloudWatch and S3.
-
-- [Log of the latest run](https://magpie-sync-logbucket-00c5ast5rx8c.s3.ap-south-1.amazonaws.com/logs/latest.log)
-- [Deployment commands](infra/README.md)
+AWS EventBridge Scheduler starts an ECS Fargate task every day at 02:00 UTC:
+[log of the latest run](https://magpie-sync-logbucket-00c5ast5rx8c.s3.ap-south-1.amazonaws.com/logs/latest.log),
+[deployment](infra/README.md).
 
 ## Sample answer
 
-From the OpenAI Playground, with file search on this vector store. [A second example: Grafana](docs/grafana-answer.png).
-
 <img src="docs/youtube-answer.png" alt="The assistant explains how to add a YouTube video and cites the article URL" width="600">
-
-## Limitations
-
-- Articles deleted from the help center stay in the vector store; the job only logs how many.
-- In longer articles, only the first chunk contains the article URL.
-- Images and videos are kept as links; their content is not searchable.
